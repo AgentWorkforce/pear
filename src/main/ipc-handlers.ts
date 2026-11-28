@@ -427,7 +427,7 @@ async function personCredential(baseUrl: string): Promise<{ name: string; token:
 let chatIdentityIsPerson = false
 let agentTokenRefresh: Promise<string | null> | null = null
 
-/** A 401 on the person token: ask Cloud again (coalesced) and restart the live stream on a new token. */
+/** A 401 on the person token: ask Cloud again (coalesced) and refresh the polling transport. */
 function refreshChatAgentToken(): Promise<string | null> {
   if (!chatIdentityIsPerson) return Promise.resolve(null)
   if (!agentTokenRefresh) {
@@ -437,7 +437,7 @@ function refreshChatAgentToken(): Promise<string | null> {
         if (!identity || identity.name !== chatAgentName) return null
         if (identity.token !== chatAgentToken) {
           chatAgentToken = identity.token
-          console.info('[chat] messaging token re-issued by Cloud; reconnecting the live stream')
+          console.info('[chat] messaging token re-issued by Cloud; refreshing chat transport')
           chatLive?.stop()
           chatLive = null
           if (chatClient) ensureChatLive(chatClient)
@@ -700,7 +700,7 @@ function ensureInboxCheck(client: RelayChatClient): void {
   inboxTimer = setInterval(check, INBOX_CHECK_INTERVAL_MS)
 }
 
-/** Relaycast WebSocket: received messages and read receipts arrive as they happen. */
+/** Relaycast WebSocket for Pear-owned agents; person identities stay on non-acking REST polling. */
 function ensureChatLive(client: RelayChatClient): RelayChatLive {
   if (!chatLive) {
     chatLive = new RelayChatLive({
@@ -708,6 +708,7 @@ function ensureChatLive(client: RelayChatClient): RelayChatLive {
         if (!chatAgentToken) throw new Error('No companion agent token')
         return (await getRelayCast()).as(chatAgentToken)
       },
+      identityKind: chatIdentityIsPerson ? 'person' : 'companion',
       selfName: () => chatAgentName,
       toMessage: (record, fallback) => client.messageFromEvent(record, fallback),
       onMessage: (conversationId, message) => {

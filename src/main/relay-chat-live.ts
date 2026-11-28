@@ -29,6 +29,15 @@ export interface RelayChatLiveSocket {
 
 export interface RelayChatLiveOptions {
   createSocket: () => RelayChatLiveSocket | Promise<RelayChatLiveSocket>
+  /**
+   * The Relaycast SDK's AgentClient WebSocket is a direct-node transport that
+   * automatically acknowledges every delivered frame. That is correct for a
+   * Pear-owned companion agent, but a person delivery ACK is also a read
+   * receipt. Never open that transport with the signed-in person's token;
+   * person chat stays current through the REST poller and is marked read only
+   * by the renderer's explicit `POST /messages/:id/read` action.
+   */
+  identityKind: 'companion' | 'person'
   selfName: () => string | null | undefined
   toMessage: (record: LiveEventMessage, fallback: { conversationId?: string; channelName?: string }) => Promise<RelayChatMessage>
   onMessage: (conversationId: string, message: RelayChatMessage) => void
@@ -64,6 +73,7 @@ export class RelayChatLive {
   private suppressedDuplicates = 0
   private missingIdentity = 0
   private lastMissingWarnAt = 0
+  private personStreamDisabledReported = false
 
   constructor(options: RelayChatLiveOptions) {
     this.options = options
@@ -81,6 +91,13 @@ export class RelayChatLive {
 
   /** Idempotent: concurrent calls share one connect. */
   start(): Promise<void> {
+    if (this.options.identityKind === 'person') {
+      if (!this.personStreamDisabledReported) {
+        this.personStreamDisabledReported = true
+        this.log.info('[chat] person identity uses polling; live delivery stream disabled to preserve unread state')
+      }
+      return Promise.resolve()
+    }
     if (this.socket) return Promise.resolve()
     if (this.starting) return this.starting
     const generation = ++this.generation

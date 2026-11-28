@@ -85,6 +85,15 @@ export function visibleConversationIds(state: Pick<ChatDesktopState, 'chatLayout
   return state.selectedId ? [state.selectedId] : []
 }
 
+/** Server read receipts require both an open conversation and an attentive app. */
+export function canMarkChatRead(visibilityState: DocumentVisibilityState, hasFocus: boolean): boolean {
+  return visibilityState === 'visible' && hasFocus
+}
+
+function chatCanMarkRead(): boolean {
+  return canMarkChatRead(document.visibilityState, document.hasFocus())
+}
+
 interface ChatDesktopState {
   conversations: RelayChatConversation[]
   conversationsLoading: boolean
@@ -466,12 +475,36 @@ async function loadAgentSession(conversation: RelayChatConversation): Promise<Se
   }
 }
 
-function latestServerMessageId(messages: RelayChatMessage[]): string | null {
+function latestIncomingServerMessageId(messages: RelayChatMessage[]): string | null {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]
-    if (message && !message.id.startsWith(CHAT_OPTIMISTIC_ID_PREFIX)) return message.id
+    if (message && !message.mine && !message.id.startsWith(CHAT_OPTIMISTIC_ID_PREFIX)) return message.id
   }
   return null
+}
+
+const markedReadMessageIds = new Set<string>()
+const markReadInFlight = new Map<string, Promise<void>>()
+const MARKED_READ_LIMIT = 2_000
+
+/** Idempotent and single-flight: repeated refresh/push paths share one receipt. */
+function markMessageRead(messageId: string): Promise<void> {
+  const id = messageId.trim()
+  if (!id || markedReadMessageIds.has(id)) return Promise.resolve()
+  const existing = markReadInFlight.get(id)
+  if (existing) return existing
+  const pending = pear.chat.markRead(id)
+    .then(() => {
+      markedReadMessageIds.add(id)
+      if (markedReadMessageIds.size > MARKED_READ_LIMIT) {
+        markedReadMessageIds.delete(markedReadMessageIds.values().next().value as string)
+      }
+    })
+    .finally(() => {
+      markReadInFlight.delete(id)
+    })
+  markReadInFlight.set(id, pending)
+  return pending
 }
 
 const initialState = {
@@ -509,7 +542,10 @@ export const useChatStore = create<ChatDesktopState>()(
       set({ conversationsLoading: true, conversationsError: null })
       try {
         const conversations = await pear.chat.listConversations()
-        const open = openConversationIds(conversations, visibleConversationIds(get()))
+        const open = openConversationIds(
+          conversations,
+          chatCanMarkRead() ? visibleConversationIds(get()) : []
+        )
         const read = readState(conversations, loadReadMarkers(), open)
         saveReadMarkers(read.markers)
         const previousUnread = get().unreadConversationIDs.filter((id) =>
@@ -521,6 +557,11 @@ export const useChatStore = create<ChatDesktopState>()(
           lastRefreshAt: new Date().toISOString(),
           unreadConversationIDs: [...new Set([...read.unread, ...previousUnread])]
         })
+        for (const conversation of conversations) {
+          if (open.has(conversation.id) && conversation.lastIncomingId) {
+            void markMessageRead(conversation.lastIncomingId).catch(() => undefined)
+          }
+        }
       } catch (error) {
         set({ conversationsLoading: false, conversationsError: toErrorMessage(error) })
       }
@@ -608,14 +649,15 @@ export const useChatStore = create<ChatDesktopState>()(
         await get().loadHistory(id)
       }
       const messages = get().history[id] || []
-      const latestId = latestServerMessageId(messages)
-      if (latestId) {
+      const latestId = latestIncomingServerMessageId(messages)
+      if (latestId && chatCanMarkRead()) {
         try {
-          await pear.chat.markRead(latestId)
+          await markMessageRead(latestId)
         } catch {
           // Read receipts are advisory — a failure must not break opening.
         }
       }
+      if (!chatCanMarkRead()) return
       set((state) => {
         const read = openConversationIds(state.conversations, id)
         saveReadMarkers(readState(state.conversations, loadReadMarkers(), read).markers)
@@ -822,9 +864,9 @@ export const useChatStore = create<ChatDesktopState>()(
         void get().refreshConversations()
       }
       if (message.mine) return
-      const visible = visibleConversationIds(get())
+      const visible = chatCanMarkRead() ? visibleConversationIds(get()) : []
       if (visible.some((id) => touched.has(id))) {
-        void pear.chat.markRead(message.id).catch(() => undefined)
+        void markMessageRead(message.id).catch(() => undefined)
         const latest = get().conversations
         saveReadMarkers(readState(latest, loadReadMarkers(), openConversationIds(latest, visible)).markers)
       } else {
@@ -917,6 +959,7 @@ export const useChatStore = create<ChatDesktopState>()(
       pendingSeq = 0
       refreshInFlight = null
       historyInFlight.clear()
+      markedReadMessageIds.clear()
       set({ ...initialState })
     }
     }

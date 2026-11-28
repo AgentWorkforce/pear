@@ -31,7 +31,7 @@ function fakeSocket() {
   return { socket: socket as unknown as RelayChatLiveSocket & typeof socket, emit, handlers }
 }
 
-function setup() {
+function setup(identityKind: 'companion' | 'person' = 'companion') {
   const sockets: ReturnType<typeof fakeSocket>[] = []
   const onMessage = vi.fn<(conversationId: string, message: RelayChatMessage) => void>()
   const onRead = vi.fn()
@@ -43,6 +43,7 @@ function setup() {
       sockets.push(fake)
       return fake.socket
     },
+    identityKind,
     selfName: () => 'pear-chat-host',
     toMessage: async (record: LiveEventMessage, fallback) => ({
       id: record.id ?? '',
@@ -66,6 +67,19 @@ function setup() {
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 describe('RelayChatLive', () => {
+  it('never opens the auto-acking delivery socket for the signed-in person', async () => {
+    const { live, sockets, log } = setup('person')
+
+    await Promise.all([live.start(), live.start(), live.start()])
+
+    expect(sockets).toHaveLength(0)
+    expect(live.connected).toBe(false)
+    expect(log.info).toHaveBeenCalledWith(
+      '[chat] person identity uses polling; live delivery stream disabled to preserve unread state'
+    )
+    expect(log.info).toHaveBeenCalledTimes(1)
+  })
+
   it('pushes a received DM keyed by the Pear conversation id', async () => {
     const { live, sockets, onMessage } = setup()
     await live.start()

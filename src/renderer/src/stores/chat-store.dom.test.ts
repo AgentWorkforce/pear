@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act } from '@testing-library/react'
 import {
   agentIdentity,
+  canMarkChatRead,
   conversationMatchesAgents,
   gridWithConversation,
   visibleConversationIds,
@@ -61,6 +62,7 @@ function message(id: string, from: string, text: string, mine: boolean): RelayCh
 
 beforeEach(() => {
   vi.useRealTimers()
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   localStorage.clear()
   useChatStore.getState().reset()
   vi.clearAllMocks()
@@ -75,10 +77,17 @@ afterEach(() => {
   localStorage.clear()
   useChatStore.getState().reset()
   vi.useRealTimers()
+  vi.restoreAllMocks()
   vi.clearAllMocks()
 })
 
 describe('chat-store helpers', () => {
+  it('allows read receipts only while the app is visible and focused', () => {
+    expect(canMarkChatRead('visible', true)).toBe(true)
+    expect(canMarkChatRead('visible', false)).toBe(false)
+    expect(canMarkChatRead('hidden', true)).toBe(false)
+  })
+
   it('parses machine hosts and lists them sorted', () => {
     expect(parseChatHost('alice@macbook')).toBe('macbook')
     expect(parseChatHost('bare-name')).toBeNull()
@@ -375,6 +384,26 @@ describe('chat-store sync', () => {
       useChatStore.getState().applyChatMessage({ conversationId: 'conversation:thread-2', message: other })
     })
     expect(useChatStore.getState().unreadConversationIDs).toEqual(['conversation:thread-2'])
+  })
+
+  it('does not mark a person message read just because its thread is open in an unfocused window', () => {
+    vi.mocked(document.hasFocus).mockReturnValue(false)
+    useChatStore.setState({
+      conversations: [dm('thread-1', 'alice@macbook', 2)],
+      selectedId: 'conversation:thread-1',
+      history: { 'conversation:thread-1': [message('m1', 'alice@macbook', 'hi', false)] },
+      unreadConversationIDs: ['conversation:thread-1']
+    })
+
+    act(() => {
+      useChatStore.getState().applyChatMessage({
+        conversationId: 'conversation:thread-1',
+        message: message('m2', 'alice@macbook', 'background delivery', false)
+      })
+    })
+
+    expect(chatMocks.markRead).not.toHaveBeenCalled()
+    expect(useChatStore.getState().unreadConversationIDs).toEqual(['conversation:thread-1'])
   })
 
   it('a live reply lands in the open agent row once, however often it is pushed', async () => {
