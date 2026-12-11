@@ -1,10 +1,10 @@
-# Fast path: run CI's checks for any ref on Blacksmith runners, outside the
-# shared GitHub-hosted queue. Anyone with write access (people or agents) may
-# start it; nothing runs until Khaliq approves the fast-path environment.
-# It runs ci.yml's checks job and the packaged MCP smoke test (macOS arm64),
-# and uploads the unsigned macOS build as a workflow artifact named with the
-# commit SHA. It never creates or edits a GitHub Release: Release (macOS)
-# stays the only way to publish a signed build to electron-updater users.
+# Fast path: run CI's checks for any ref on GitHub-hosted runners. Anyone with
+# write access (people or agents) may start it; nothing runs until Khaliq
+# approves the fast-path environment. It runs ci.yml's checks job and the
+# packaged MCP smoke test (macOS arm64), and uploads the unsigned macOS build
+# as a workflow artifact named with the commit SHA. It never creates or edits
+# a GitHub Release: Release (macOS) stays the only way to publish a signed
+# build to electron-updater users.
 name: fast-path
 run-name: fast-path ${{ inputs.ref }} (${{ inputs.reason }})
 on:
@@ -27,7 +27,7 @@ concurrency:
 jobs:
   checks:
     environment: fast-path
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     outputs:
       sha: ${{ steps.sha.outputs.sha }}
     steps:
@@ -50,7 +50,7 @@ jobs:
 
   packaged-mcp-smoke:
     needs: checks
-    runs-on: blacksmith-6vcpu-macos-15
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
         with:
